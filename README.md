@@ -1,24 +1,24 @@
 # Bitcoin Valuation & On-Chain Analytics (R) 
 
-Проект по фундаментальной оценке стоимости Bitcoin (BTC) на языке R (по состоянию на 02.03.2026). Реализован на основе репликации и расширения методологии исследования *Lanre Ige, Michael Gotimer (2019)*.
+A project on the fundamental valuation of Bitcoin (BTC) in the R language (as of 03/02/2026). Implemented on the basis of replication and extension of the research methodology *Lanre Ige, Michael Gotimer (2019)*.
 
-## Реализованные модели
+## Implemented models
 
-- **Market Sizing:** Оценка доли рынка (сравнение с международной торговлей $35 трлн и запасами золота).
-- **NVT & NVRV Ratios:** Оценка соотношения капитализации к объёму транзакций и реализованной стоимости.
-- **NVHR Ratio:** Моделирование стоимости безопасности на основе хэшрейта.
-- **Active Addresses & Network Laws:** Модели цен по законам Меткалфа ($N^2$) и Одлыжко ($N \log N$).
-- **Cost of Mining:** Расчёт себестоимости добычи 1 BTC (учитывает сложность, энергоэффективность ASIC и тарифы на свет по FRED).
-- **Equation of Exchange ($MV = PQ$):** Расчёт внутренней стоимости через скорость обращения монет.
+- **Market Sizing:** Market share assessment (comparison with international trade of $35 trillion and gold reserves).
+- **NVT & NVRV Ratios:** Assessment of the ratio of capitalization to transaction volume and realized value.
+- **NVHR Ratio:** Modeling the cost of security based on hashrate.
+- **Active Addresses & Network Laws:** Price models according to the laws of Metcalfe ($N^2$) and Odlyzhko ($N\log N$).
+- **Cost of Mining:** Calculation of the cost of mining 1 BTC (takes into account the complexity, energy efficiency of ASICs and light tariffs according to FRED).
+- **Equation of Exchange ($MV = PQ$):** Calculation of the internal value through the coin circulation rate.
 
 ## Стек и Источники
 
-- **Стек:** R (`tidyverse`, `httr`, `jsonlite`, `ggplot2`, `patchwork`, `slider`).
-- **Данные:** Santiment API, Blockchain.com, ASICMiner Value, FRED St. Louis.
+- **Stack:** R (`tidyverse`, `httr`, `jsonlite`, `ggplot2`, `patchwork`, `slider`).
+- **Data:** Santiment API, Blockchain.com, ASICMiner Value, FRED St. Louis.
 
-## Краткие результаты (на 02.03.2026)
+## Brief results (02.03.2026)
 
-- **Рыночная цена BTC:** `~$68,793`
-- **Себестоимость добычи (Cost of Mining):** **$74,438 – $148,865** *(BTC торгуется со скидкой к затратам на майнинг)*.
-- **Оценка по Gold Benchmark (5–10% проникновения):** **$90,000 – $179,000**.
-- **Индикаторы NVT / Metcalfe:** Показывают фундаментальный коридор в районе $68,000–$72,000.
+- **Market Price BTC:** `~$68,793`
+- **Cost of Mining:** **$74,438 – $148,865** *(BTC is trading at a discount to mining costs)*.
+- **Valuation based on Gold Benchmark (5–10% penetration):** **$90,000 – $179,000**.
+- **NVT / Metcalfe:** They show the fundamental corridor in the area $68,000–$72,000.
