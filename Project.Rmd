@@ -1,0 +1,1500 @@
+---
+title: "Project. Bitcoin Valuation"
+output:
+  word_document: default
+  pdf_document:
+    latex_engine: xelatex
+date: "2026-03-01"
+---
+
+This work is dedicated to replicating the valuation methods applied in the article "Lanre Ige, Michael Gotimer (2019). Valuing Bitcoin. ANANALYSIS OF METHODOLOGIES FOR VALUING BITCOIN".
+
+Important notation: everywhere in the work the current price of Bitcoin is taken for the 02.03.2026 (2nd of March, 2026)
+
+The primary source of the data is Sentiment Academy and its database. Sometimes in the code the data is downloaded using API. However, even with Premium access some timeseries data is restricted to only 2 years. Such data (NVT, Realized value...)  was downloaded via website, where there are no such constraints. More formally, the types of queries were formed on the website https://api.santiment.net/graphiql . Then The results were displayed on this webpage and copied manually to json-format files. Importantly, to have full access with such a method it is necessary to have a PERSONAL Premium account (to log in to the system). For this matter, I just used 14-day free trial of Premium access. 
+
+The only data series that was taken from other resources: 
+
+1) Hash Rate of the Bitcoin System (blockchain.com);
+
+2) Efficiency of video cards for mining (ASICMinerValue https://www.asicminervalue.com/ru/efficiency);
+
+3) Average Price: Electricity per Kilowatt-Hour in U.S. City Average (Federal Reserve Bank of ST. LOUISE https://fred.stlouisfed.org/graph/?g=1D2Ht). 
+
+```{r setup, include=FALSE, warning=FALSE}
+
+
+```
+
+
+
+```{r}
+#Importing libraries
+library(tidyverse) # to process the data
+library(httr) # to write queries 
+library(jsonlite) # to parse json-files
+library(ggplot2) # to plot the colplex graphs
+library(patchwork) # to display more than 1 graphs simultaneously on different subplots
+library(slider) # to calculate MA (Moving Average)
+library(scales) # to control over the appearance of axis labels and legends
+library(lubridate) # to work with date & datetime formats
+library(knitr) # to use kable improving the format of tables
+library(glue) # to get text output combined with variables
+
+```
+
+```{r}
+
+# getting API key stored in .Renviron file
+my_key <- Sys.getenv("MY_API_KEY")
+if (my_key == "") stop("API Key not found! Check .Renviron")
+
+
+# Colors used for diagrams
+green_colors <- c(
+  "1" = "#1E5631",
+  "2" = "#228B22",
+  "3" = "#4C9A2A",
+  "4" = "#808000",
+  "5" = "#8CC084",
+  "6" = "#98FB98",
+  "7" = "#90EE90",
+  "8" = "#C1E1C1"
+)
+
+```
+
+
+```{r}
+
+url <- "https://api.santiment.net/graphql"
+
+# Query (GraphQL)
+# Prices 
+query <- '{
+  getMetric(metric: "price_usd",) {
+    timeseriesData(
+      slug: "bitcoin"
+      from: "2014-01-01T00:00:00Z"
+      to: "2026-03-02T23:59:59Z"
+      interval: "1d"
+    ) {
+      datetime
+      value
+    }
+  }
+}'
+
+
+response <- POST(url, 
+                 add_headers(Authorization = paste("Apikey", my_key)),
+                 body = list(query = query), 
+                 encode = "json")
+
+prices <- content(response, "text") %>% 
+  fromJSON() %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+
+prices$datetime <- as.POSIXct(prices$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+
+url <- "https://api.santiment.net/graphql"
+
+# Query (GraphQL)
+# Network Value (~Market Value) 
+query <- '{
+  getMetric(metric: "marketcap_usd",) {
+    timeseriesData(
+      slug: "bitcoin"
+      from: "2014-01-01T00:00:00Z"
+      to: "2026-03-02T23:59:59Z"
+      interval: "1d"
+    ) {
+      datetime
+      value
+    }
+  }
+}'
+
+
+response <- POST(url, 
+                 add_headers(Authorization = paste("Apikey", my_key)),
+                 body = list(query = query), 
+                 encode = "json")
+
+network_value <- content(response, "text") %>% 
+  fromJSON() %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+
+network_value$datetime <- as.POSIXct(prices$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+```
+
+## Market Sizing approach ##
+
+  In the 2019 study by Ige and Gotimer, Bitcoin's value was contextualized within the remittances market—a logical choice at the time, given Bitcoin's early use case as a peer-to-peer payment system for cross-border transfers. However I had chosen an international trade volume due to 2 reasons:
+
+1. Divergent Growth Rates. Since 2019, Bitcoin's market capitalization has grown exponentially, far outpacing the relatively stable growth of the global remittances market. Comparing the two now yields a penetration ratio exceeding 1.0, which distorts the analysis and renders the metric less meaningful for valuation purposes.
+
+2. Evolution of Bitcoin's Use Case. According to the article "VanEck Report: Bitcoin Could Play Major Role In Global Trade By 2050", Bitcoin may become an essential part of the international monetary system, meaning that it evolved greatly since 2019 and now may be considered as a more important mean of exchange on the international markets.  
+
+  The preference for the Bitcoin valuation method based on the capitalization of gold already mined is explained by the fact that both asset categories perform a similar economic function — store of value. Gold has served as a global reserve asset for thousands of years and has accumulated the world's largest market outside of purely industrial use, whereas Bitcoin is often seen as its digital counterpart. Therefore, using the market capitalization of all extracted gold as a benchmark allows us to assess the potential size of the market that Bitcoin can claim in the event of partial or complete replacement of gold as a means of saving.
+  
+  Used figures and data sources:
+
+1. Global Trade Update (December 2025): Global trade poised for a record-breaking 2025 as flows expected to surge past $35 trillion. 
+
+2. Gold mined throughout the history - How Much Gold Has Been Mined? | World Gold Council https://www.gold.org/goldhub/data/how-much-gold?utm_medium=email&utm_source=newsletter&utm_campaign=GOLDHUB%3A+Your+Weekly+Gold+Market+Round-up%2C+March+22%2C+2024 ).
+
+3. XAU/USD - Spot price for Gold US Dollar - 5327.42 $ / kg.
+
+4. Fully-dilluted Circulating Supply for Bitcoin is 21 million coins.
+
+5. According to Blockchain.com at 02.03.2026 there were 19996617.715 BTC.
+
+
+The main formula used in this method:
+$$ 
+\text{Implied Bitcoin Price} =  \frac{\text{Level of 
+penetration} * \text{Value of target market}}{\text{Fully-dilluted Circulating Supply}} 
+$$
+
+``` {r}
+# Setting constants for market size approach
+
+current_date <- as.POSIXct("2026-03-02", format = "%Y-%m-%d")
+trade_vol_dollar <- 35 * 10^12 # Estimate of a global trade volume - Global Trade Update (December 2025)
+gold_vol_kg <- 219890 * 10^3 # Estimate of a gold volume (in kg.) -  World Gold Council (2025)
+
+ounce_to_gram_conversion <- 1 / 31.1 # Conversion factor (from ounces to grams)
+gold_price_ounce <- 5327.42 # Price per 1 ounce of gold for 02.03.2026
+gold_price_gram <- gold_price_ounce * ounce_to_gram_conversion # price per 1 gram of gold for 02.03.2026
+gold_price_kg <- gold_price_gram * 10^3 # Price per 1 kilogram of gold for 02.03.2026
+gold_vol_dollar <- gold_price_kg * gold_vol_kg # Estimate of a gold volume (in USD)
+
+bitcoin_price <- prices %>%  
+  filter(datetime == as.POSIXct("2026-03-02")) %>% 
+  pull(value) # for 02.03.2026
+  
+FDCS <- 21 * 10^6 # Fully-Dilluted Circulating Supply of Bitcoin (21 mln coins)
+circulating_bitctoin_vol <- 19996617.715 # Coins in circulation for 02.03.2026
+
+penetration_gold_current = circulating_bitctoin_vol * bitcoin_price / gold_vol_dollar
+penetration_trade_current = circulating_bitctoin_vol * bitcoin_price / trade_vol_dollar
+
+
+```
+
+```{r}
+
+target_trade_valuation <- c(bitcoin_price) 
+target_gold_valuation <- c(bitcoin_price) 
+
+target_penetrations = factor(c('current', 0.01, 0.02, 0.05, 0.1, 0.15, 0.2),
+                             levels = c('current', 0.01, 0.02, 0.05, 0.1, 0.15, 0.2))
+
+
+for (t_p in target_penetrations[-1]){
+  
+  target_trade_valuation <- append(target_trade_valuation, 
+                                   as.numeric(t_p) * trade_vol_dollar / FDCS)
+  
+  target_gold_valuation <- append(target_gold_valuation, 
+                                   as.numeric(t_p) * gold_vol_dollar / FDCS)  
+  
+}
+
+
+target_df <- data.frame(
+  penetration = target_penetrations,
+  trade_valuation = target_trade_valuation,
+  gold_valuation = target_gold_valuation
+)
+
+target_df <- target_df %>% 
+  mutate(trade_valuation = as.numeric(format(trade_valuation, 
+                                  scientific = FALSE)),
+         
+         gold_valuation =as.numeric( format(gold_valuation, 
+                                  scientific = FALSE)))
+
+target_df <- target_df %>%
+  mutate(
+    trade_label = case_when(
+      penetration == "current" ~ paste0(round(trade_valuation/1e3, 1), "K $"),
+      TRUE ~ paste0(round(trade_valuation/1e3, 0), "K $")),
+    gold_label = case_when(
+      penetration == "current" ~ paste0(round(gold_valuation/1e3, 1), "K $"),
+      TRUE ~ paste0(round(gold_valuation/1e3, 0), "K $"))
+  )
+
+
+```
+
+```{r  fig.width=12, fig.height=6}
+
+p1 <- ggplot(target_df, aes(x = penetration, y = trade_valuation)) +
+  
+  geom_col(fill = green_colors["1"], alpha = 0.8) + 
+  
+  labs(title = "Trade Valuation",
+       x = "Penetration",
+       y = "Value ($)") +
+  
+  geom_text(aes(label = trade_label),  
+            vjust = -0.5,  
+            size = 3.0) +
+  
+  scale_y_continuous(labels = scales::comma) +
+  
+  theme_minimal(base_size = 14) +
+  
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+p2 <- ggplot(target_df, 
+             aes(x = penetration, y = gold_valuation)) +
+  
+  geom_col(fill = green_colors["2"], alpha = 0.8) +
+  
+  labs(title = "Gold Valuation",
+       x = "Penetration",
+       y = "Value ($)") +
+  
+  geom_text(aes(label = gold_label),
+            vjust = -0.5, 
+            size = 3) +
+  
+  scale_y_continuous(labels = scales::comma) + 
+  
+  theme_minimal(base_size = 14) +
+  
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+p1 + p2 + plot_annotation(title = "Comparison Trade и Gold Valuation")
+
+```
+  In this model, Bitcoin is considered as a digital analogue of gold and a potential store-of-value asset, therefore, the gold market is one of the key benchmarks for assessing its long-term capitalization. The value of all gold produced in circulation is used to estimate the size of this market.
+  
+  This model assumes a conservative estimate of the current Bitcoin penetration relative to gold at about 3.65%, since the calculations use the full volume of all mined gold as a proxy.Based on the current level of about 3-4%, the assumption that Bitcoin's share will grow to 5-10% of gold's capitalization over the next 2-3 years is a moderate scenario.This range remains significantly lower than the long-term estimates proposed by a number of institutional studies, which consider Bitcoin as a potential competitor to gold as a global store of value. Therefore, the range of 5-15% can be interpreted as a conservative intermediate stage of convergence between digital and traditional asset markets.
+
+
+```{r  fig.width=12, fig.height=6}
+
+forecasts <- target_df$gold_valuation[-1]
+
+forec_date <- as.POSIXct("2028-03-02", format = "%Y-%m-%d")
+
+forec_dates <- seq(from=current_date, to=forec_date, by="1 day")
+
+n = length(forec_dates)
+n_values <- 1:n
+
+forec_df = as.tibble(data.frame(datetime=forec_dates))
+
+for (i in 1:length(forecasts)){
+  forec_values <- bitcoin_price * (forecasts[i] / bitcoin_price)^(n_values/n)
+  forec_values <- data.frame(a = forec_values)
+  
+  forec_df <- cbind(forec_df, forec_values)
+}
+
+colnames(forec_df) <- c(c('datetime'), paste0("pen", as.numeric(as.character(target_df$penetration[-1]))*100, "%"))
+
+forec_df1 <- forec_df %>%
+  pivot_longer(
+    cols = -datetime,  
+    names_to = "penetration",  
+    values_to = "value"     
+  )
+
+ggplot() +
+
+  geom_line(data = prices,
+            aes(x=datetime, 
+                y=value),
+            size=1, 
+            color=green_colors[1]) +
+  
+  geom_line(data=forec_df1, 
+            aes(x=datetime,
+                y=value,
+                color=penetration)) +
+  
+  scale_color_manual(values=as.vector(green_colors[c(-1, -2)])) +
+  
+  scale_y_continuous(labels = scales::comma) +
+  
+  labs(title = 'Projections under differend penetration ratios (using gold valuation method)',
+       x = 'Date',
+       y = 'Price ($)')  +
+  
+  theme_minimal(base_size = 14)
+  
+
+```
+
+```{r}
+max_price_market_size <- target_df %>%  
+  filter(penetration == "0.1") %>% 
+  select(gold_valuation) %>% 
+  pull()
+
+min_price_market_size <- target_df %>%  
+  filter(penetration == "0.05") %>% 
+  select(gold_valuation) %>% 
+  pull()
+
+daily_change_2y_max <- round(((max_price_market_size / bitcoin_price)^(1/(365*2)) - 1) * 100, 2)
+
+daily_change_2y_min <- round(((min_price_market_size / bitcoin_price)^(1/(365*2)) - 1) * 100, 2)
+
+str_glue("To reach 5% penetration in 2028 daily return of bitcoin must be {daily_change_2y_min }%")
+str_glue("To reach 10% penetration in 2028 daily return of bitcoin must be {daily_change_2y_max }%")
+```
+In the figure above possible paths required for the Bitcoin price to reach the different gold penetration levels from March 2,2026 to March 2,2028 were calculated. To reach 5% penetration in 2028 daily return of bitcoin must be 0.04%, while for higher rate of 10% it is necessary to maintain average daily retun at 0.13%. 2 year period of forecast is determined by the fact that bitcoin has already reached high level prices in the past, so its possible recovery to these levels becomes much easier from psychological point of view. This approach is still based on quite rigid assumptions: penetrations rate assumptions & price path assumption. The latter is quite questionable because in reality Crypto assets return are sochastic and very volotile over short-run.
+
+
+## NVT Ratio Method ##
+
+This method uses the Network-Value-to-Transactions (NVT) Ratio. As in the original article, 30-MA is used for further analysis to average the time series of a given value and, accordingly, smooth out short-term spikes that can significantly affect NVT on specific days.
+
+The main formula used in this method:
+$$ 
+NVT =  \frac{\text{Network Value}}{\text{Value of On-chain ransaction Activity}} 
+$$
+
+
+```{r}
+
+# Downloading of data from files. 
+# The source is the same - Sentiment.
+# To get more days of hystory it was gained directly from the wevsite.
+
+nvt <- fromJSON("nvt.json") %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+nvt$datetime <- as.POSIXct(nvt$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+transaction_volume_usd <- fromJSON("transaction_volume_usd.json") %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+transaction_volume_usd$datetime <- as.POSIXct(transaction_volume_usd$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+transaction_volume <- fromJSON("transaction_volume.json") %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+transaction_volume$datetime <- as.POSIXct(transaction_volume$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+```
+
+```{r}
+
+nvt_df <- prices %>% 
+  inner_join(nvt, by = "datetime") %>% 
+  inner_join(transaction_volume_usd, by = "datetime") %>% 
+  inner_join(transaction_volume, by = "datetime")
+
+colnames(nvt_df) <- list('datetime', 'price', 
+                         'nvt', 'trans_vol_usd', 'trans_vol')
+
+nvt_df <- nvt_df %>%  
+  mutate(nvt_avg = slide_dbl(nvt, mean, .before = 30))
+
+min_nvt <- min(nvt_df$nvt_avg)
+p20_nvt <- quantile(nvt_df$nvt_avg, 0.2)
+max_nvt <- max(nvt_df$nvt_avg)
+p80_nvt <- quantile(nvt_df$nvt_avg, 0.8)
+mean_nvt <- mean(nvt_df$nvt_avg)
+
+```
+
+  The presented below timeframe from 2014 to the beginning of 2026 clearly shows 3 stages of development. In the 1st long period, covering 2014-2021, the indicator remained relatively stable and was often below the historical average of 38.52. This suggests that at that time, capitalization growth kept pace with the operational activity of the network, and the asset was fundamentally "cheap" or fairly valued.
+
+  The situation began to change radically after 2022, when a structural shift occurred. The NVT line sharply soared, breaking through the average level and gaining a foothold in the high-value zone. This indicates that the market price of the asset grew significantly faster than the amount of value transmitted over the network. The peak of this process occurred in 2025, when the indicator reached a historical maximum of 130.67. Such a rise usually signals a strong speculative overheating or a qualitative change in the role of an concurrency, when investors begin to consider it not as a means of settlement, but as a tool for long-term capital storage, where a high frequency of transactions is no longer a determining factor of value.
+  
+  Despite the noticeable decrease in the chart after the peak, the current NVT values are still significantly higher than the historical average of 38.52. This means that the asset is still in the zone of relative overvaluation compared to its historical norms.
+
+```{r fig.width=12, fig.height=6}
+lines_data <- data.frame(
+  y_intercept = round(c(min_nvt, max_nvt, mean_nvt), 2),
+  label = c("Minimum", "Maximum", "Mean"),
+  color = c("black", "black", "black"))
+
+ggplot(nvt_df, aes(x = datetime, y = nvt_avg)) +
+  
+  geom_line(color = green_colors["1"],
+            alpha = 0.8,
+            size = 1) +  
+  
+  labs(title = "NVT Dynamics",
+       x = "date",
+       y = "NVT") +
+  
+  geom_hline(data = lines_data,
+                 aes(yintercept = y_intercept, 
+                 color = label),
+                 linetype = "dashed",
+                 color='red',
+                 size = 1) +
+  
+  geom_text(data = lines_data,
+            aes(x = min(nvt_df$datetime), y = y_intercept, 
+                label = paste0(label, ": ", y_intercept)),
+            hjust = 0, vjust = -0.5, size = 3.5) + 
+  
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+    
+  theme_minimal(base_size = 14)
+
+
+
+```
+
+  The following chart shows how the market price (dark line) correlates with the fundamental valuation via NVT (light line, but with a certain small lag. Until 2021, the price increase was organic, as NVT remained near the average level of 38.52. However, in 2024-2025, there was a sharp breakaway: the price exceeded $ 100,000 simultaneously with reaching the historical maximum of NVT (130.67), which indicates a strong speculative overheating and price dominance over the actual use of the network.
+
+  By the beginning of 2026, both indicators had decreased. The price adjusted following the falling NVT, which indicates the deflation of the possible bubble and the market's attempt to return to fairer values. Nevertheless, the asset still remains expensive relative to historical norms, as both lines are significantly above the levels of previous years.
+  
+```{r fig.width=12, fig.height=6}
+coef = 1000
+ggplot(nvt_df, aes(x = datetime)) +
+  
+  geom_line(aes(y = price), 
+            color = green_colors[1], 
+            size = 1) +
+  
+  geom_line(aes(y = nvt_avg * coef), 
+            color = green_colors[7], 
+            size = 1) +
+  
+  labs(title = "NVT and Price Dynamics. Comparison",
+       x = "date",
+       y = "Price ($)") +
+  
+  geom_hline(yintercept = c(min_nvt, max_nvt, mean_nvt) * coef,
+             linetype = "dashed",
+             color='red',
+             size = 1) +
+  
+  geom_text(data = lines_data,
+            aes(x = min(nvt_df$datetime), y = y_intercept * (coef+100), 
+                label = y_intercept)) +
+  
+  scale_y_continuous(
+    sec.axis = sec_axis(name = "NVT", 
+                        transform = ~ . / coef),
+    labels = scales::comma
+  ) +
+  
+  theme(axis.title.y = element_text(color = green_colors[1]),
+        axis.title.y.right = element_text(color = green_colors[7])) +
+  
+  theme_minimal(base_size = 14)
+
+
+
+```
+  Until 2022, we saw periods when the implied price skyrocketed above the real one, indicating high transaction activity and growth potential. However, the situation has changed dramatically in 2024-2025: the real price has steadily consolidated above the "fair" one, creating a significant gap. This confirms that the current market value is many times higher than that dictated by the fundamental use of the network.
+
+  By the beginning of 2026, both lines are declining, but the market price is still much higher than the implied price (approximately 70,000\$ versus 40,000-50,000\$). Such a "gap" indicates that the asset remains overvalued relative to its fundamental base, and the market may need further correction to return to balance.
+
+
+
+```{r fig.width=12, fig.height=6}
+
+nvt_df$network_value <- network_value$value
+
+nvt_df <- nvt_df %>% 
+  mutate(bitcoin_in_circulation = network_value / price,
+         implied_price = mean_nvt * trans_vol_usd / bitcoin_in_circulation,
+         implied_price_20p = p20_nvt * trans_vol_usd / bitcoin_in_circulation,
+         implied_price_80p = p80_nvt * trans_vol_usd / bitcoin_in_circulation,
+         implied_price_avg = slide_dbl(implied_price, mean, .before = 30),
+         implied_price_20p = slide_dbl(implied_price_20p, mean, .before = 30),
+         implied_price_80p = slide_dbl(implied_price_80p, mean, .before = 30))
+
+bitcoin_in_circulation_last <- last(nvt_df$bitcoin_in_circulation)
+
+today_metrics <- nvt_df %>% 
+  filter(datetime == current_date)
+
+min_price_nvt = min(nvt_df$nvt_avg) * today_metrics$trans_vol_usd / today_metrics$bitcoin_in_circulation
+max_price_nvt = max(nvt_df$nvt_avg) * today_metrics$trans_vol_usd / today_metrics$bitcoin_in_circulation
+
+ggplot(nvt_df %>% 
+         filter(datetime > "2019-01-01"), 
+       aes(x = datetime)) +
+  
+  geom_line(aes(y = price, color = "Market Price"), 
+            size = 1,
+            color = green_colors[1]) +
+  
+  geom_line(aes(y = implied_price_avg, color = "Implied Price"),
+            size = 1,
+            color = green_colors[4]) +
+  
+    geom_line(aes(y = implied_price_20p, color = "Implied Price"),
+            size = 0.5,
+            color = green_colors[4],
+            linetype = "dotted") +
+  
+    geom_line(aes(y = implied_price_80p, color = "Implied Price"),
+            size = 0.5,
+            color = green_colors[4],
+            linetype = "dotted") +  
+  
+  labs(title = "Market and Implied Prices",
+       x = "date",
+       y = "Price ($)",
+       color = "Legend") +
+  
+  scale_y_continuous(labels = scales::comma) +
+  
+  theme_minimal(base_size = 14)
+  
+```
+```{r}
+
+min_price_nvt <- last(nvt_df$implied_price_20p)
+max_price_nvt <- last(nvt_df$implied_price_80p)
+
+```
+
+  The 20th and 80th percentiles of the historical NVT are used as the boundaries of the minimum and maximum. The implied price is calculated by multiplying these thresholds by the current denominator (transaction volume) at the end date. This allows you to determine the price range where 14077.45\$ acts as the level of fundamental support, and 71212.51\$ is the level of overheating.
+
+## NVRV Ratio Method ##
+
+  The NVRV method for evaluation is similar to the NVT method. Roughly speaking, NVRV is just another indicator indicating the overvaluation of a crypto asset. Due to the fact that the indicator is less volatile, unlike NVT, a moving average is not used here.
+
+The main formula used in this method:
+$$ 
+NVRV =  \frac{\text{Network Value}}{\text{Realized Value}}
+$$
+
+```{r}
+
+nvrv <- fromJSON("NVRV.json") %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+nvrv$datetime <- as.POSIXct(nvrv$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+realized_value <- fromJSON("realized_value.json") %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+realized_value$datetime <- as.POSIXct(realized_value$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+```
+
+```{r}
+
+nvrv_df <- prices %>% 
+  inner_join(nvrv, by = "datetime") %>% 
+  inner_join(realized_value, by = "datetime") %>% 
+  inner_join(transaction_volume, by = "datetime")
+
+colnames(nvrv_df) <- list('datetime', 'price', 
+                         'nvrv', 'realized_value', 'trans_vol')
+
+nvrv_df$network_value <- network_value$value
+
+min_nvrv <- min(nvrv_df$nvrv)
+p20_nvrv <- quantile(nvrv_df$nvrv, 0.2)
+max_nvrv <- max(nvrv_df$nvrv)
+p80_nvrv <- quantile(nvrv_df$nvrv, 0.8)
+mean_nvrv <- mean(nvrv_df$nvrv)
+
+
+```
+
+  Until 2021, the market value almost closely followed the realized value, which indicated the absence of significant bubbles. However, in the cycles of 2021 and 2024-2025, there was a sharp breakaway: the market price soared to the historical maximum capitalization of 2486 billion $, while the realized value grew much more smoothly. This is a classic sign of "unrealized gains" in the market when asset holders are in deep positive territory.
+
+  By the beginning of 2026, there is a sharp narrowing of the spread. The market capitalization is falling towards the realized value, which is now around 1,000 billion $.
+
+```{r fig.width=12, fig.height=6}
+
+lines_df <- data.frame(yintercept = c(max(nvrv_df$network_value), 
+                                      mean(nvrv_df$network_value)),
+                       label = c(paste0("Max Network: ", round(max(nvrv_df$network_value) / 10^9), 'B'), 
+                                 paste0("Mean Network: ",  round(mean(nvrv_df$network_value) / 10^9), 'B')))
+
+ggplot(data = nvrv_df,
+       aes(x = datetime)) +
+  
+  geom_line(aes(y = network_value),
+            color = green_colors[5],
+            size = 1) +
+  
+  geom_line(aes(y = realized_value),
+            color = green_colors[6],
+            size = 1) +
+  
+  scale_y_continuous(labels = label_number(scale = 1/1e9, 
+                                            suffix = "B")) + 
+  
+  geom_hline(data = lines_df,
+             aes(yintercept = yintercept),
+             linetype = "dashed", 
+             color = "red", 
+             size = 1) + 
+  
+   geom_text(data = lines_df,
+             aes(x = mean(nvrv_df$datetime), 
+                y = yintercept + 10^11,
+                label = label)) +
+  
+  
+  labs(title = "Network and Realized Values Dynamics. Comparison",
+       x = "Date",
+       y = "Value (bln. $)") +
+  
+  theme_minimal(base_size = 14)
+```
+The graph below shows that cycles are becoming less volatile in this indicator: the peaks of 2021 and 2024-2025 were significantly lower than the peak of 2017. This indicates that the market is maturing and its sensitivity to speculative surges is decreasing.
+
+At the beginning of 2026, there is a sharp drop in the coefficient. It has not only gone below the average level of 1.81, but is also rapidly approaching unity (where the market price is equal to the realized one). This indicates that most of the unrealized profits accumulated in 2024 have already disappeared.
+
+```{r fig.width=12, fig.height=6}
+lines_data <- data.frame(
+  y_intercept = round(c(min_nvrv, mean_nvrv, max_nvrv), 2),
+  label = c("Minimum", "Mean", "Maximum"),
+  color = c("black", "black", "black"))
+
+ggplot(nvrv_df, aes(x = datetime, y = nvrv)) +
+  
+  geom_line(color = green_colors["1"],
+            alpha = 0.8,
+            size = 1) +  
+  
+  labs(title = "NVRV Dynamics",
+       x = "date",
+       y = "NVRV") +
+  
+  geom_hline(data = lines_data,
+                 aes(yintercept = y_intercept, 
+                 color = label),
+                 linetype = "dashed",
+                 color='red',
+                 size = 1) +
+  
+  geom_text(data = lines_data,
+            aes(x = min(nvt_df$datetime), y = y_intercept, 
+                label = paste0(label, ": ", y_intercept)),
+            hjust = 0, 
+            vjust = -0.5) + 
+  
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) + 
+  
+  theme_minimal(base_size = 14)
+```
+
+
+```{r fig.width=12, fig.height=6}
+coef = 10000
+ggplot(nvrv_df, aes(x = datetime)) +
+  
+  geom_line(aes(y = price), 
+            color = green_colors[1], 
+            size = 1) +
+  
+  geom_line(aes(y = nvrv * coef), 
+            color = green_colors[7], 
+            size = 1) +
+  
+  labs(title = "NVRV and Price Dynamics. Comparison",
+       x = "date",
+       y = "Price ($)") +
+  
+  geom_hline(yintercept = c(min_nvrv, max_nvrv, mean_nvrv) * coef,
+             linetype = "dashed",
+             color='red',
+             size = 1) +
+  
+  geom_text(data = lines_data,
+            aes(x = min(nvrv_df$datetime), y = y_intercept * (coef + 1000), 
+                label = y_intercept)) +
+  
+  scale_y_continuous(sec.axis = sec_axis(name = "NVRV", 
+                                         transform = ~ . / coef),
+                     labels = scales::comma) +
+  
+  theme_minimal(base_size = 14) +
+  
+  theme(axis.title.y = element_text(color = green_colors[1]),
+        axis.title.y.right = element_text(color = green_colors[7]))
+
+
+
+```
+
+```{r}
+
+min_price_nvrv <- p20_nvrv * last(nvrv_df$realized_value) / bitcoin_in_circulation_last
+max_price_nvrv <- p80_nvrv * last(nvrv_df$realized_value) / bitcoin_in_circulation_last
+
+
+```
+  
+  The use of the 20th and 80th percentiles allows to identify the boundaries at which an asset has historically been considered extremely cheap or overheated. The implied price is calculated by multiplying the threshold coefficient by the current realized value divided by the number of coins in circulation. This provides up-to-date price levels, cleared of short-term speculative noise. The maximum bound of implied price is 126385.4\$., while minimum - 66260.96\$.
+
+
+## NVHR Ratio Method ##
+
+The NVHR (Network Value to Hashing Rate) method measures the ratio of market capitalization to the total computing power of a network, acting as an indicator of the value of an asset relative to the cost of its security and mining infrastructure. Unlike NVT, which focuses on transactional activity and the usefulness of the network as a payment system, NVHR focuses on the technological foundation and hardware. In comparison with NVRV, which relies on the psychology of investors and the purchase price of coins, this method analyzes the industrial base — if the price of an asset grows significantly faster than the hashrate, this signals a speculative separation from the real production costs of miners.
+
+The main formula used in this method:
+$$ 
+NVHR =  \frac{\text{Network Value}}{\text{Network Hashrate}}
+$$
+
+
+```{r}
+url = "https://api.blockchain.info/charts/hash-rate?timespan=all&format=json" 
+
+data <- GET(url) |>
+  content("text") |>
+  fromJSON()
+
+hashrate_df <- data$values |>
+  as_tibble()
+
+hashrate_df$datetime <- as.POSIXct(hashrate_df$x, origin="1970-01-01")
+
+hashrate_df <- hashrate_df %>% 
+  select(y, datetime) %>% 
+  filter(datetime >= "2014-01-01") %>% 
+  rename(hashrate = y) %>%
+  mutate(date = as.Date(datetime + 3600*4))
+
+```
+
+  The Hash Rate Dynamics chart demonstrates steady exponential growth, reaching levels above 1,000 EH/s, which confirms the continuous strengthening of network security and rising mining costs. The multidirectional dynamics of declining NVT and growing hashrate indicates that, despite the cooling of speculative interest, the fundamental "physical" base of the network continues to expand.
+
+```{r fig.width=12, fig.height=6}
+ggplot(data = hashrate_df,
+       aes(x=datetime, 
+           y = hashrate)) +
+  
+  geom_line(color = green_colors[1]) + 
+  
+  labs(title = "Hash Rate Dynamics",
+       x = "Date",
+       y = "Hashrate(EH/s)") + 
+    
+  scale_y_continuous(labels = label_number(scale = 1/1e6, 
+                                            suffix = "EH/s")) +
+  theme_minimal(base_size = 14)
+
+```
+
+  The NVHR graph shows a steady decline in long-term peaks, which indicates the progressive "maturation" of the network and an increase in its technological efficiency. Unlike the anomalous jump in 2017-2018, when the market value broke away from hashing capacity enormously, the cycles of 2021 and 2024 look much more balanced. This means that every dollar of capitalization is now backed by significantly more computing protection than in previous periods.
+
+  By the beginning of 2026, NVHR had fallen to its historical lows, being in the zone below 2.5. While the NVT coefficient still indicates a relative revaluation due to a slowdown in transactions, NVHR, on the contrary, signals the fundamental cheapness of the asset in terms of security. The current market valuation is almost completely provided by the production capacities of the miners, which creates a solid technological floor for the price and limits the potential for further decline.
+
+```{r fig.width=12, fig.height=6}
+
+network_value$date = as.Date(network_value$datetime + 3600*4)
+
+
+nvhr <- hashrate_df %>% left_join(network_value,
+                        by = "date") %>% 
+                      select(c(1, 3, 5)) %>% 
+                      filter(date > "2017-01-01") %>% 
+                      mutate(nvhr = value / hashrate)
+
+
+ggplot(data = nvhr,
+       aes(x= date, 
+           y = nvhr)) +
+  
+  geom_line(color = green_colors[1]) + 
+  
+  labs(title = "NVHR Dynamics Over Long Period",
+       x = "Date",
+       y = "NVHR") + 
+    
+  scale_y_continuous(labels = label_number(scale = 1/1e3)) +
+  
+  theme_minimal(base_size = 14)
+
+```
+  An analysis of the short–term dynamics of NVHR on the "Over Short Period" chart (2024 - early 2026) confirms the thesis of a deep cooling of the market. While the indicator just looks low in the long run, a detailed review shows that by March 2026, NVHR came close to the local minimum of 1.15, breaking through the average line of 2.08 from top to bottom. This movement indicates that the market capitalization is now growing (or falling) much slower than the miners are increasing capacity, effectively driving the price into the zone of technological undervaluation.
+
+```{r fig.width=12, fig.height=6}
+
+
+nvhr <- hashrate_df %>% left_join(network_value,
+                        by = "date") %>% 
+                      select(c(1, 3, 5)) %>% 
+                      filter(date > "2024-01-01") %>% 
+                      mutate(nvhr = value / hashrate)
+
+min_nvhr <- min(nvhr$nvhr, na.rm = TRUE)
+p20_nvhr <- quantile(nvhr$nvhr, 0.2, na.rm = TRUE)
+max_nvhr <- max(nvhr$nvhr, na.rm = TRUE)
+p80_nvhr <- quantile(nvhr$nvhr, 0.8, na.rm = TRUE)
+mean_nvhr <- mean(nvhr$nvhr, na.rm = TRUE)
+
+
+lines_data <- data.frame(
+  y_intercept = round(c(min_nvhr, mean_nvhr, max_nvhr), 2),
+  label = c("Minimum", "Mean", "Maximum"),
+  color = c("black", "black", "black"))
+
+ggplot(data = nvhr,
+       aes(x= date, 
+           y = nvhr)) +
+  
+  geom_line(color = green_colors[1],
+            size = 1) + 
+  
+  labs(title = "NVHR Dynamics Over Short Period",
+       x = "Date",
+       y = "NVHR") + 
+    
+  scale_y_continuous(labels = label_number(scale = 1/1e3)) +
+  
+  geom_hline(yintercept = c(min_nvhr, max_nvhr, mean_nvhr),
+             linetype = "dashed",
+             color='red',
+             size = 1) +
+  
+  geom_text(data = lines_data,
+            aes(x = min(nvhr$date), y = y_intercept - 100, 
+                label = round(y_intercept / 1000, 2))) +  
+  
+  theme_minimal(base_size = 14)
+```
+The final estimate, based on short-term historical quantiles, determines the range of fundamental stability between 88,382.07\$ and 119,688.7\$. The lower limit of 88,382.07 acts as the calculated minimum, where the asset becomes extremely cheap relative to mining costs and accumulated realized value. The upper limit of 119,688.7 indicates the threshold above which the market enters the overheating zone. The current finding of prices within this range after correction from peak values confirms the stabilization of the market and its readiness to form a new medium-term basis.
+
+```{r}
+
+min_price_nvhr <- p20_nvhr * last(nvhr$hashrate) / bitcoin_in_circulation_last
+max_price_nvhr <- p80_nvhr * last(nvhr$hashrate) / bitcoin_in_circulation_last
+
+
+```
+
+## Active Addresses Method ##
+
+## NVML и NVOL
+
+NVML and NVOL methods are based on the Metcalfe and Odlizko network laws, which postulate that the value of a network is proportional to the square or another power of the number of its active nodes. NVML (Metcalfe) compares market capitalization with the square of the number of active addresses, assuming a high return on network effects, whereas NVOL (Odlyzko) uses a more moderate logarithmic dependence. These coefficients allow to assess how much the current price of an asset corresponds to the growth of the user base, identifying periods when the market value unreasonably outstrips the real involvement of network participants.
+
+$$
+\text{NVML} = \frac{\text{Network Value}}{(\text{Active Addresses})^2}
+$$
+
+$$
+\text{NVOL} = \frac{\text{Network Value}}{\text{Active Addresses} \times \log(\text{Active Addresses}) \times 1000}
+$$
+
+
+```{r}
+url <- "https://api.santiment.net/graphql"
+
+# Query (GraphQL)
+query <- '{
+  getMetric(metric: "active_addresses_24h",) {
+    timeseriesData(
+      slug: "bitcoin"
+      from: "2014-01-01T00:00:00Z"
+      to: "2026-03-02T23:59:59Z"
+      interval: "1d"
+    ) {
+      datetime
+      value
+    }
+  }
+}'
+
+
+response <- POST(url, 
+                 add_headers(Authorization = paste("Apikey", my_key)),
+                 body = list(query = query), 
+                 encode = "json")
+
+act_addr <- content(response, "text") %>% 
+  fromJSON() %>% 
+  pluck("data", "getMetric", "timeseriesData") %>% 
+  as_tibble()
+
+act_addr$datetime <- as.POSIXct(prices$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+```
+
+The graph of the dynamics of Active Addresses Dynamics demonstrates that after rapid growth in the period 2014-2021, the network has reached the stage of a mature plateau. Starting in 2022, the number of active addresses fluctuates in a wide side channel, mostly below the historical average of 699K.
+
+```{r fig.width=12, fig.height=6}
+
+act_addr_max = max(act_addr$value)
+act_addr_min = min(act_addr$value)
+act_addr_mean = mean(act_addr$value)
+
+lines_data <- data.frame(
+  y_intercept = round(c(act_addr_min, 
+                        act_addr_mean, 
+                        act_addr_max)),
+  label = c("Minimum",
+            "Mean", 
+            "Maximum"),
+  color = c("black", 
+            "black", 
+            "black"))
+
+ggplot(act_addr, aes(x = datetime, y = value)) +
+  
+  geom_line(color = green_colors["1"],
+            alpha = 0.8,
+            size = 1) +  
+  
+  labs(title = "Active addresses Dynamics",
+       x = "Date",
+       y = "Active Addresses (Thousands)") + 
+  
+  geom_hline(data = lines_data,
+                 aes(yintercept = y_intercept, 
+                 color = label),
+                 linetype = "dashed",
+                 color='red',
+                 size = 1) +
+  
+  geom_text(data = lines_data,
+            aes(x = as.POSIXct("2015-01-01"), y = y_intercept + 50000, 
+                label = paste0(label, ": ", round(y_intercept / 10^3), "K"))) + 
+  
+  scale_y_continuous(labels = label_number(scale = 1 / 10^3)) +
+  
+  theme_minimal(base_size = 14)
+
+
+
+```
+
+```{r}
+act_addr_df <- act_addr  %>% left_join(network_value,
+                        by = "datetime") %>% 
+  select(c(1, 2, 3)) %>%
+  rename(active_addresses = value.x,
+         network_value = value.y) %>% 
+  mutate(nvml = network_value / active_addresses^2,
+         nvol = network_value / (active_addresses * log(active_addresses) * 1000)) %>% 
+  filter(datetime >= "2020-01-01")
+```
+
+
+The NVML and NVOL charts clearly illustrate the dramatic fundamental shift that occurred in 2024-2025. Despite the stagnation in the number of active addresses, both coefficients soared to their historical highs. (7.19 for NVML and 302.32 for NVOL), which is significantly higher than the average levels of previous years. Such dynamics indicate that the market value grew much faster than predicted by the laws of Metcalfe or Odlizko, fixing the state of significant revaluation relative to the real network effect.
+
+By the beginning of 2026, both charts show a sharp downward correction. The coefficients are rapidly falling following the price, trying to return to more stable values, but they still remain significantly higher than the levels of 2020-2023. This confirms that even after the current collapse, the market retains a high "premium" for anticipating future network effects, which is not yet supported by an actual increase in the number of active users.
+
+```{r fig.width=12, fig.height=6}
+nvml_max <- max(act_addr_df$nvml)
+p20_nvml <- quantile(act_addr_df$nvml, 0.2)
+nvml_min <- min(act_addr_df$nvml)
+p80_nvml <- quantile(act_addr_df$nvml, 0.8)
+nvml_mean <- mean(act_addr_df$nvml)
+
+lines_data <- data.frame(
+  y_intercept = round(c(nvml_min, 
+                        nvml_mean, 
+                        nvml_max), 2),
+  label = c("Minimum",
+            "Mean", 
+            "Maximum"),
+  color = c("black", 
+            "black", 
+            "black"))
+
+p1 <- ggplot(act_addr_df, aes(x = datetime, y = nvml)) +
+  
+  geom_line(color = green_colors["1"],
+            size = 1) + 
+  
+  labs(title = "NVML Dynamics",
+       x = "Date",
+       y = "NVML") +
+  
+  geom_hline(data = lines_data,
+             aes(yintercept = y_intercept, 
+                 color = label),
+             linetype = "dashed",
+             color='red',
+             size = 1) +
+  
+geom_text(data = lines_data,
+          aes(x = as.POSIXct("2021-08-01"), 
+              y = y_intercept + 0.5, 
+              label = paste0(label, ": ", y_intercept))) +
+  
+  theme_minimal(base_size = 14)
+
+nvol_max <- max(act_addr_df$nvol)
+p20_nvol <- quantile(act_addr_df$nvol, 0.2)
+nvol_min <- min(act_addr_df$nvol)
+p80_nvol <- quantile(act_addr_df$nvol, 0.8)
+nvol_mean <- mean(act_addr_df$nvol)
+
+lines_data <- data.frame(
+  y_intercept = round(c(nvol_min, 
+                        nvol_mean, 
+                        nvol_max), 2),
+  label = c("Minimum",
+            "Mean", 
+            "Maximum"),
+  color = c("black", 
+            "black", 
+            "black"))
+
+p2 <- ggplot(act_addr_df, aes(x = datetime, y = nvol)) +
+  
+  geom_line(color = green_colors["1"],
+            size = 1) + 
+  
+  labs(title = "NVOL Dynamics",
+       x = "Date",
+       y = "NVOL") +
+  
+  geom_hline(data = lines_data,
+             aes(yintercept = y_intercept, 
+                 color = label),
+             linetype = "dashed",
+             color='red',
+             size = 1) +
+  
+  geom_text(data = lines_data,
+          aes(x = as.POSIXct("2021-08-01"), 
+              y = y_intercept + 10, 
+              label = paste0(label, ": ", y_intercept))) +
+  
+  theme_minimal(base_size = 14)
+
+p1 + p2 + plot_annotation(title = "NVML and NVOL Dynamics. Comparison")
+
+```
+
+An analysis of the NVML and NVOL models clearly demonstrates that at the current price of 68 793.38\$, the asset is at the upper limit of its fundamental corridors calculated according to network laws. For the NVML model, where the range is from 9,892.04\$ to 68,670.72\$, the price has already made a minor breakdown of the 80th percentile level, which signals a state of overheating relative to the quadratic growth of the user base. Within the NVOL model, the corridor is slightly wider — from 13,405.62\$ to 72,724.17\$, which leaves a narrow margin for growth, but the current quote is still located in the zone of extreme historical values of the last two years.
+
+```{r}
+
+min_price_nvml <- p20_nvml * last(act_addr_df$active_addresses)^2 / bitcoin_in_circulation_last
+max_price_nvml <- p80_nvml * last(act_addr_df$active_addresses)^2 / bitcoin_in_circulation_last
+
+min_price_nvol <- p20_nvol * log(last(act_addr_df$active_addresses)) * last(act_addr_df$active_addresses) * 1000 / bitcoin_in_circulation_last
+max_price_nvol <- p80_nvol * log(last(act_addr_df$active_addresses)) * last(act_addr_df$active_addresses) * 1000 / bitcoin_in_circulation_last
+
+```
+
+## Cost of Mining Method ##
+
+$$
+\text{BTC/day}^* = \frac{\theta(\beta^* \rho)}{\delta}
+$$
+
+$$
+E_{\text{day}} = (\text{price per kWh} \times \theta \times W \text{ per GH/s}) \times \left( \frac{\rho}{1000} \right)
+$$
+
+$$
+\rho^* = \frac{E_{\text{day}}}{\text{BTC/day}}
+$$
+
+
+*   **BTC/day$^*$** — The expected amount of Bitcoin one can expect to earn per day.
+*   **Network Value** — The total dollar value of all the circulating units of the given crypto asset.
+*   **$\rho$** — The hash power employed by a miner ($\rho = 1{,}000 \times 10^9$ Hashes/s).
+*   **$\delta$** — The Bitcoin mining difficulty.
+*   **$\theta$** — A constant: $\frac{2^{32}}{3600 \times 24}$.
+*   **Price per kWh** — The average cost of electricity.
+*   **$W$ per GH/s** — The efficiency of the mining equipment used.
+*   **$\beta$** — The reward for mining a block.
+
+```{r}
+rho <- 1 # 1Th/s
+theta <- (3600 * 24) / 2^32
+
+delta <- fromJSON("difficulty.json") %>% 
+  pluck("data", "getMetric", "timeseriesDataJson") %>% 
+  as_tibble() %>% 
+  rename(date = datetime,
+         difficulty = value)
+
+delta$date <- as.Date(delta$date, format = "%Y-%m-%dT%H:%M:%SZ")
+
+
+beta_df <- data.frame(
+  date = seq(as.Date("2014-01-01"), as.Date("2026-03-02"), by = "day")
+)
+
+beta_df <- beta_df %>%
+  mutate(
+    beta = case_when(
+      # From 01.01.2014 till the 2nd halving (2016-07-09) - 25 BTC
+      date >= as.Date("2014-01-01") & date < as.Date("2016-07-09") ~ 25,
+      
+      # From 2016-07-09 till the 3rd halving  (2020-05-11) - 12.5 BTC
+      date >= as.Date("2016-07-09") & date < as.Date("2020-05-11") ~ 12.5,
+      
+      # From 2020-05-11 till the 4th halving  (2024-04-20) - 6.25 BTC
+      date >= as.Date("2020-05-11") & date < as.Date("2024-04-20") ~ 6.25,
+      
+      # From 2024-04-20 till nowadays - 3.125 BTC
+      date >= as.Date("2024-04-20") & date <= as.Date("2026-03-02") ~ 3.125,
+      
+      TRUE ~ NA_real_
+    )
+  )
+
+efficiency <- readxl::read_excel("efficiency.xlsx")
+efficiency$Year <- as.numeric(efficiency$Year)
+
+eff <- efficiency %>%
+  group_by(Year) %>%
+  summarise(mean_eff = mean(Effficiency))
+
+daily_eff <- data.frame(date = seq(as.Date("2014-01-01"), 
+                                   as.Date("2026-03-02"), 
+                                   by = "day"))
+
+daily_eff <- daily_eff %>%
+  mutate(year = year(date)) %>%
+  left_join(eff, 
+            by = c("year" = "Year")) %>%
+  select(date, mean_eff)
+
+energy_cost <- readxl::read_excel("energy_cost.xlsx", sheet = 2)
+colnames(energy_cost) <- c('date', 'cost')
+
+all_dates <- data.frame(date = seq(as.Date("2014-01-01"), 
+                                   as.Date("2026-03-02"),
+                                   by = "day"))
+
+energy_cost <- energy_cost %>%
+  mutate(year = year(date),
+         month = month(date),
+         month_start = date)
+
+
+daily_cost <- all_dates %>%
+  mutate(year = year(date),
+         month = month(date)) %>%
+  left_join(energy_cost %>% 
+              select(year, month, cost),
+            by = c("year", "month"))
+    
+mining_df <- delta %>% 
+  inner_join(beta_df, by = "date") %>% 
+  inner_join(daily_eff, by = "date") %>% 
+  inner_join(daily_cost, by = "date")
+
+mining_df$theta <- theta
+mining_df$rho <- rho
+
+mining_df <- mining_df %>% mutate(btc_day = theta * beta * rho * 10^12 / difficulty,
+                     E_day = cost * (mean_eff * 1000) * rho *24 / 1000,
+                     imp_price = E_day / btc_day) %>% 
+                     inner_join(prices %>% rename(date = datetime), by = "date")
+
+mining_df <- mining_df %>% mutate(E_day_reduced = cost / 2 * (mean_eff * 1000) * rho *24 / 1000,
+                                  imp_price_reduced = E_day_reduced / btc_day)
+
+```
+
+```{r}
+coef = 0.1
+
+ggplot(mining_df, aes(x = date)) +
+  
+  geom_line(aes(y = btc_day), 
+            color = green_colors[1], 
+            size = 1) +
+  
+  geom_line(aes(y = E_day * coef), 
+            color = green_colors[7], 
+            size = 1) +
+  
+  labs(title = "BTC/Day* vs Eday*",
+       x = "date",
+       y = "BTC/day*") +
+  
+  scale_y_continuous(sec.axis = sec_axis(name = "Eday*", 
+                                         transform = ~ . / coef),
+                     labels = scales::comma) +
+  
+  theme_minimal(base_size = 14) +
+  
+  theme(axis.title.y = element_text(color = green_colors[1]),
+        axis.title.y.right = element_text(color = green_colors[7]))
+
+```
+
+The "Market and Implied Prices" chart clearly shows that by the beginning of 2026, the market price is noticeably below the implied price line. According to the mining model, this situation is interpreted as a state of undervaluation: the current market value of an asset does not fully reflect the increased costs of its production and the complexity of the network. Historically, when the market price is below the implied cost line, it creates fundamental upward pressure, signaling that the price must rise in order to restore economic balance in the mining sector.
+
+Graph "Diff. BTC Price actual vs Implied" confirms this conclusion, showing the oscillator moving into a deep negative zone in the first half of 2026. A negative difference value means that the asset is trading at a discount to its estimated cost, which is a classic signal of a "bottom" and a subsequent trend reversal. From the point of view of the mining method, the current situation is a strong bullish indicator, as the market values the asset cheaper than the objective costs of maintaining the security and functioning of the network require.
+
+```{r}
+
+ggplot(mining_df, 
+       aes(x = date)) +
+  
+  geom_line(aes(y = value), 
+            color = green_colors[3],
+            size = 1) +
+  
+  geom_line(aes(y = imp_price),
+            color = green_colors[4], 
+            size = 1) +
+  
+  labs(title = "Market and Implied Prices",
+       x = "Date",
+       y = "Price ($)") +
+  
+  scale_y_continuous(labels = scales::comma) +
+  
+  theme_minimal(base_size = 14)
+
+```
+The final estimate based on the mining method is based on the calculation of a fundamental price range based on real energy costs. The upper limit of the range (148865.1\$) is the cost of mining, calculated according to the average retail electricity tariffs in US cities according to the St. Louis Fed. This figure reflects a optimistic payback threshold for miners without special benefits. The lower limit (74432.54\$) is set exactly two times lower than this mark, which allows you to take into account the use of wholesale technical tariffs by large data centers, as well as the lower cost of generation in other countries. Given that the current market price in 2026 is below the implied value, the asset is trading at a discount to its "energy" base, which signals a state of undervaluation and a strong growth potential towards the upper limit of this estimated range.
+
+```{r}
+
+min_mining <- last(mining_df$imp_price_reduced)
+max_mining <- last(mining_df$imp_price)
+
+```
+
+```{r}
+mining_df <- mining_df %>% 
+  mutate(diff_price = imp_price / value - 1)
+
+ggplot(mining_df, 
+       aes(x = date)) +
+  
+  geom_line(aes(y = diff_price), 
+            color = green_colors[3],
+            size = 1) +
+  
+  labs(title = "Diff. BTC Price vs. Implied Price",
+       x = "Date",
+       y = "Diff. Bitcoin price actual vs Implied") +
+  
+  geom_hline(yintercept = 0) +
+  
+  theme_minimal(base_size = 14)
+
+```
+
+## Intrinsic Valuation Methodology ##
+
+The Intrinsic Valuation method is based on the classical equation of the quantitative theory of money $MV=PQ$, where the market value of an asset is determined through the volume of transactions ($T$) and the circulation rate ($V$). In this model, the bitcoin price ($P$) is calculated as the ratio of the total volume of transactions in dollars to the product of the number of coins in circulation and their turnover rate. This approach allows to look at an asset as a monetary system, whose fundamental value directly depends on the intensity of network usage for capital transfer.
+
+$$
+MV = PT
+$$
+
+Where:
+\begin{align*}
+M &- \text{Money supply, or size of the asset base} \\
+V &- \text{Velocity of money, or the frequency with which the asset changes hands} \\
+P &- \text{Price level, or price of the digital resource} \\
+T &- \text{Transaction volume, or quantity of the digital resource}
+\end{align*}
+
+
+```{r}
+
+velocity <- fromJSON("velocity.json") %>% 
+  pluck("data", "getMetric", "timeseriesDataJson") %>% 
+  as_tibble()
+
+velocity$datetime <- as.POSIXct(velocity$datetime, format = "%Y-%m-%dT%H:%M:%SZ")
+
+mv_pt_df <- network_value %>% 
+  inner_join(velocity, by="datetime") %>%
+  inner_join(transaction_volume_usd, by="datetime") %>%
+  inner_join(prices, by="datetime") %>%
+  select(c(1, 2, 4, 5, 6)) %>% 
+  rename(network_value = value.x,
+         velocity = value.y,
+         trans_vol_usd = value.x.x,
+         price = value.y.y) %>% 
+  mutate(btc_coins_volume = network_value / price)
+```
+
+
+```{r}
+Intrinsic_Valuation <- function(M, V, Tr){
+  return(Tr / (M * V))
+}
+
+```
+
+```{r}
+
+fst_date_1y_before <- mv_pt_df$datetime[nrow(mv_pt_df)] - days(365)
+fst_date_30d_before <- mv_pt_df$datetime[nrow(mv_pt_df)] - days(30)
+V_year <- tail(mv_pt_df$velocity, 1)
+V <- V_year / 365
+mv_pt_df1 <-  mv_pt_df %>% filter(datetime > fst_date_1y_before)
+mv_pt_df2 <-  mv_pt_df %>% filter(datetime > fst_date_30d_before)
+M <- tail(mv_pt_df, 1)$btc_coins_volume
+
+transaction_1y_max <- max(mv_pt_df1$trans_vol_usd) 
+transaction_1y_mean <- mean(mv_pt_df1$trans_vol_usd) 
+transaction_1y_min <-  min(mv_pt_df1$trans_vol_usd) 
+transaction_1y_current <- tail(mv_pt_df1$trans_vol_usd, 1)
+transaction_1y_mean_30d_before <- mean(mv_pt_df2$trans_vol_usd)  
+
+imp_price_1y_max <- Intrinsic_Valuation(M, V, transaction_1y_max)
+imp_price_1y_mean <- Intrinsic_Valuation(M, V, transaction_1y_mean)
+imp_price_1y_min <-  Intrinsic_Valuation(M, V, transaction_1y_min)
+imp_price_1y_current <- Intrinsic_Valuation(M, V, transaction_1y_current)
+imp_price_1y_mean_30d_before <- Intrinsic_Valuation(M, V, transaction_1y_mean_30d_before)
+
+V_1y_max <- max(mv_pt_df1$velocity)
+V_1y_mean <-mean(mv_pt_df1$velocity)
+V_1y_min <-min(mv_pt_df1$velocity)
+V_1y_current <- tail(mv_pt_df1$velocity, 1)
+V_1y_mean_30d_before <- mean(mv_pt_df2$velocity)
+
+imp_price_1y_max_V <- Intrinsic_Valuation(M, V_1y_max / 365, transaction_1y_current)
+imp_price_1y_mean_V <- Intrinsic_Valuation(M, V_1y_mean / 365, transaction_1y_current)
+imp_price_1y_min_V <-  Intrinsic_Valuation(M, V_1y_min / 365, transaction_1y_current)
+imp_price_1y_current_V <- Intrinsic_Valuation(M, V_1y_current / 365, transaction_1y_current)
+imp_price_1y_mean_30d_before_V <- Intrinsic_Valuation(M, V_1y_mean_30d_before / 365, transaction_1y_current)
+```
+The first table shows the calculation of the implied price with varying transaction volume ($T$). The minimum, maximum, and average volume figures for the last year are used as input data, as well as a separate average volume value for the last 30 days for operational monitoring. The analysis shows the enormous sensitivity of the model: with a minimum annual volume of 7.4 billion \$, the implied price is 26787\$, while at peak values of transaction activity (72.6 billion \$) it soars to 263117\$. This highlights that the scale of network usage is a key driver of long-term value.
+```{r}
+results_table <- tibble(
+  Value = c("Max", "Min", "Mean", "Prior 30 Days Mean", "Actual"),
+  `Transaction Volume (USD)` = c(
+    paste0("$", format(round(transaction_1y_max), big.mark = ",")),
+    paste0("$", format(round(transaction_1y_min), big.mark = ",")),
+    paste0("$", format(round(transaction_1y_mean), big.mark = ",")),
+    paste0("$", format(round(transaction_1y_mean_30d_before), big.mark = ",")),
+    paste0("$", format(round(transaction_1y_current), big.mark = ","))
+  ),
+  `Implied BTC Price (USD)` = c(
+    paste0("$", format(round(imp_price_1y_max, 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_min, 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_mean, 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_mean_30d_before, 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_current, 2), big.mark = ","))
+  )
+)
+
+results_table %>%
+  kable(
+    caption = "Bitcoin Intristic Valuation Method Estimates. Sensetivity (Transaction Volume)",
+    format = "pipe",
+    digits = 2,
+    big.mark = ","
+  )
+
+```
+
+The second table is used to analyze the sensitivity of the estimate to changes in the circulation rate ($V$) with a fixed average transaction volume. It examines how quickly coins change owners: a low rate ($V=1.26$) corresponds to an accumulation strategy and gives a high estimated price of 272984\$, while a high rate ($V=6.92$) indicates active use in calculations and reduces the fundamental estimate to 49526\$. Comparing the annual averages with the values for the last month allows to identify short-term deviations in the behavior of market participants, however, annual data remains a priority for the basic forecast.
+
+```{r}
+results_table <- tibble(
+  Value = c("Max", "Min", "Mean", "Prior 30 Days Mean", "Actual"),
+  `Velocity` = c(round(V_1y_max, 2),
+                 round(V_1y_min, 2),
+                 round(V_1y_mean, 2),
+                 round(V_1y_current, 2),
+                 round(V_1y_mean_30d_before, 2)),
+  
+  `Implied BTC Price (USD)` = c(
+    paste0("$", format(round(imp_price_1y_max_V, 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_min_V, 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_mean_V, 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_mean_30d_before_V , 2), big.mark = ",")),
+    paste0("$", format(round(imp_price_1y_current_V, 2), big.mark = ","))
+    ))
+
+results_table %>%
+  kable(caption = "Bitcoin Intristic Valuation Method Estimates. Sensetivity (Velocity)",
+        format = "pipe",
+        digits = 2,
+        big.mark = ",")
+
+```
+
+The final evaluation interval using the exchange equation method is set in the range from 26787.93\$ to 263 117.2\$. The lower limit corresponds to the periods of minimal demand for the network as a payment gateway, while the upper one reflects the potential value when transactional activity returns to historical highs. Finding the current price (68,793\$) in the lower third of this wide range confirms the presence of a significant fundamental upward margin
+
+## Summary ##
+
+  The final summary chart clearly demonstrates the deep fundamental divergence between the various valuation methods at the beginning of 2026. With the current market price in the region of $ 68,793, the asset is in the zone of "fair value" or easy revaluation according to network activity metrics such as NVT, NVML and NVOL, whose upper limits of the corridors are limited to 68-72 thousand dollars. This confirms that with the current number of active addresses and transaction volume, the market has reached its local limit, and further growth without expanding the user base will look speculative.
+
+  On the other hand, methods based on intrinsic value and infrastructure costs indicate a significant underestimation of the asset. NVHR Corridors (81978\$ – 111016\$),  Market Sizing (89684\$ – 179367\$) and especially the Cost of Mining (74433\$ – 148865\$) are significantly higher than current market quotations. The gap between the current price and the lower bound of the production cost (74,433\$) highlights that the market is trading at a discount to production costs, which historically portends a recovery phase.
+
+  Based on a comprehensive analysis of all the presented models, it can be concluded that bitcoin has significant growth potential, as its current price of 68793\$ is near the fundamental "bottom" formed by industrial factors. Despite the temporary stagnation in network activity, critical supply-side pressure and record Cost of Mining costs create a powerful shortage of intrinsic value, which has historically always been eliminated by market growth.
+
+```{r fig.width=12, fig.height=8}
+
+df <- tibble(
+  metric = c("Market Sizing","NVT Ratio (30d MA)","NVRV Ratio",
+             "NVHR Ratio","NVOL Ratio","NVML Ratio",
+             "Cost of Mining","Equation of Exchange"),
+  min = c(min_price_market_size,
+          min_price_nvt,
+          min_price_nvrv,
+          min_price_nvhr,
+          min_price_nvml,
+          min_price_nvol,
+          min_mining,
+          imp_price_1y_min),
+  
+  max = c(max_price_market_size,
+          max_price_nvt,
+          max_price_nvrv,
+          max_price_nvhr,
+          max_price_nvml,
+          max_price_nvol,
+          max_mining,
+          imp_price_1y_max)
+)
+
+price <- bitcoin_price
+df$metric <- factor(df$metric, levels=rev(df$metric))
+
+ggplot(df) +
+  
+  geom_segment(aes(x=min, xend=max,
+                   y=metric, yend=metric),
+               linewidth=8,
+               color=green_colors[7]) +
+  
+  geom_text(aes(x=min, y=metric,
+                label=paste0("$",round(min))),
+            hjust=1.2, 
+            size=4) +
+  
+  geom_text(aes(x=max, y=metric,
+                label=paste0("$",round(max))),
+            hjust=-0.2, 
+            size=4) +
+  
+  geom_vline(xintercept=price,
+             size=1,
+             linetype = 8) +
+  
+  scale_x_continuous(labels = scales::comma,
+                     expand = expansion(mult = c(0.15, 0.2))) + 
+  
+  theme_minimal(base_size = 14) +
+  
+  labs(x="Bitcoin price ($)", y="") + 
+  
+  annotate("text",
+         x=price + 15000,
+         y=-0.5,
+         label="Current\nPrice: 68793$",
+         vjust=-1) + 
+  
+  coord_cartesian(clip = "off")
+
+
+
+
+```
